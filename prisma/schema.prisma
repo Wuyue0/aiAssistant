@@ -1,0 +1,100 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ConversationStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum MessageRole {
+  SYSTEM
+  USER
+  ASSISTANT
+  TOOL
+}
+
+enum ExecutionStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+model User {
+  id              String         @id @default(uuid()) @db.Uuid
+  username        String         @unique @db.VarChar(64)
+  email           String         @unique @db.VarChar(254)
+  accessTokenHash String         @db.Char(64)
+  createdAt       DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @db.Timestamptz(3)
+  conversations   Conversation[]
+}
+
+model Conversation {
+  id        String             @id @default(uuid()) @db.Uuid
+  userId    String             @db.Uuid
+  title     String             @db.VarChar(255)
+  status    ConversationStatus @default(ACTIVE)
+  createdAt DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime           @updatedAt @db.Timestamptz(3)
+  user      User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  messages  Message[]
+  runs      AgentRun[]
+
+  @@unique([userId, id])
+  @@index([userId, updatedAt])
+}
+
+model Message {
+  id             String       @id @default(uuid()) @db.Uuid
+  conversationId String       @db.Uuid
+  role           MessageRole
+  content        String
+  metadata       Json?        @db.JsonB
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+
+  @@index([conversationId, createdAt, id])
+}
+
+model AgentRun {
+  id             String          @id @default(uuid()) @db.Uuid
+  conversationId String          @db.Uuid
+  userId         String          @db.Uuid
+  status         ExecutionStatus @default(RUNNING)
+  input          Json            @db.JsonB
+  output         Json?           @db.JsonB
+  startedAt      DateTime        @default(now()) @db.Timestamptz(3)
+  completedAt    DateTime?       @db.Timestamptz(3)
+  error          String?
+  conversation   Conversation    @relation(fields: [userId, conversationId], references: [userId, id], onDelete: Restrict, onUpdate: Restrict)
+  toolCalls      ToolCall[]
+
+  @@index([userId, conversationId, startedAt])
+  @@index([userId, startedAt])
+}
+
+model ToolCall {
+  id         String          @id @default(uuid()) @db.Uuid
+  agentRunId String          @db.Uuid
+  toolName   String          @db.VarChar(128)
+  arguments  Json            @db.JsonB
+  result     Json?           @db.JsonB
+  status     ExecutionStatus @default(PENDING)
+  /// Milliseconds
+  duration   Int?
+  error      String?
+  createdAt  DateTime        @default(now()) @db.Timestamptz(3)
+  agentRun   AgentRun        @relation(fields: [agentRunId], references: [id], onDelete: Restrict)
+
+  @@index([agentRunId, createdAt])
+}

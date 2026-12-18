@@ -1,0 +1,113 @@
+# Enterprise AI Assistant
+
+使用 Node.js 24 和 npm。首次运行请先完成下方 PostgreSQL 初始化。
+
+- npm run dev 启动开发服务，源码变更时自动重启。
+- npm run typecheck 检查 src 下的类型。
+- npm test 使用 Fastify inject 测试接口，无需启动服务。
+- npm run build 编译到 dist，随后 npm start 运行编译结果。
+
+默认监听 http://127.0.0.1:3000 ，GET /health 返回 status、service 和 ISO 时间戳。
+可通过进程环境变量 HOST 和 PORT 改写监听地址和端口。
+例如已有服务使用 3000 时，在 PowerShell 中运行以下命令。
+
+    $env:PORT = '3001'
+    npm run dev
+
+按 Ctrl+C 停止当前终端的服务。
+
+## 阅读顺序
+
+1. src/server.ts 加载配置、创建应用并监听端口。
+2. src/config/index.ts 统一导出 config，env.ts 负责加载与校验。
+3. src/app.ts 组装 Fastify 和健康检查。独立创建应用让测试可以跳过网络监听。
+4. src/common/error-handler.ts 处理未知路由和请求异常。500 的内部错误只写入日志。
+5. test/app.test.ts 通过测试专用路由模拟异常。开启日志时会看到一条预期的错误日志。
+
+项目采用 ESM 和 NodeNext。源码中相对导入使用 .js 后缀，以匹配编译后的文件名。
+
+## 环境配置
+
+首次开发可将 .env.example 复制为 .env。已有 .env 时请保留本地值。
+从项目根目录启动，优先级为系统环境变量 > .env > 默认值。
+修改配置后重启服务。npm start 不会自动切换到 production。
+
+NODE_ENV 支持 development、test、production，分别默认使用 debug、silent、info。
+LOG_LEVEL 留空时使用环境默认值。PORT 仅接受 1 到 65535 的十进制整数。
+PowerShell 示例（仅影响当前终端及子进程）
+
+    $env:NODE_ENV = 'test'
+    npm test
+    $env:NODE_ENV = 'production'
+    npm start
+
+
+## PostgreSQL 与 Prisma
+
+本机已完成初始化。新环境需要先创建专用 PostgreSQL 数据库和角色，复制 .env.example 为 .env 并填写 DATABASE_URL。密码中的特殊字符需要 URL 编码。禁止提交 .env 或打印配置。Redis 与模型配置可留空。
+
+    npm ci
+    npm run db:generate
+    npm run db:deploy
+    npm run dev
+
+迁移 SQL 和 schema.prisma 一起提交。src/generated/prisma 由 generate 重建。
+开发时修改模型后在专用开发库创建迁移并审阅 SQL。migrate dev 需要影子库，当前本机应用角色没有创建数据库权限。生产部署只执行已审阅的迁移。
+当前迁移包含时长和时间顺序的 CHECK 约束，后续迁移需保留。
+
+本机 PostgreSQL 使用独立目录，未注册开机服务。Windows 重启后可在 PowerShell 执行以下命令。
+
+    $pg = "$env:LOCALAPPDATA\EnterpriseAiAssistant"
+    & "$pg\pgsql\bin\pg_ctl.exe" -D "$pg\data" -l "$pg\server.log" start
+
+检查或停止实例时分别使用以下命令。
+
+    & "$pg\pgsql\bin\pg_ctl.exe" -D "$pg\data" status
+    & "$pg\pgsql\bin\pg_ctl.exe" -D "$pg\data" stop -m fast
+
+本机监听 127.0.0.1:55432，数据库和专用角色均为 assistant。
+管理员随机密码由当前 Windows 用户通过 DPAPI 保护，保存在实例目录的 admin.dpapi。该文件和数据目录不得分享。
+
+## 验证用户读写
+
+GET /health 检查应用，GET /health/db 执行 SELECT 1，失败返回 503。
+以下 PowerShell 示例会创建一个本地用户并读取自己的信息。
+
+    $base = 'http://127.0.0.1:3000'
+    $body = @{username='demo';email='demo@example.org'} | ConvertTo-Json
+    $created = Invoke-RestMethod "$base/users" -Method Post -ContentType application/json -Body $body
+    Invoke-RestMethod "$base/users/$($created.user.id)" -Headers @{Authorization="Bearer $($created.token)"}
+
+创建时仅返回一次随机凭证，数据库只存 SHA-256 摘要。凭证仅供当前阶段本地验证，未实现过期、撤销、找回或正式登录。不要在公网开放这些验证接口。
+用户名区分大小写，邮箱写入前转小写。查询无凭证返回 401，凭证与用户不匹配返回 404。
+访问消息须限定 conversation.userId，工具记录须限定 agentRun.userId。当前没有数据库 RLS。业务写入前应剔除凭证、密钥和敏感请求头，尤其是 JSON 和错误字段。
+
+使用专用测试库运行 npm run test:db。测试会写入随机记录，结束时清理本次记录。NODE_ENV=test 不会自动更换数据库。
+
+## 第 5 阶段：普通对话与 SSE
+
+在 .env 设置 OPENAI_API_KEY 和 OPENAI_MODEL，重启服务。OPENAI_BASE_URL 留空使用 OpenAI。
+其他供应商填写受信任的 Chat Completions 基地址（例如 https://api.deepseek.com/v1），不要包含 /chat/completions。
+模型凭证和消息都会发送给该地址。生产使用 HTTPS，切换供应商时同时更换对应密钥。
+MODEL_TIMEOUT_MS 默认 60000。若兼容端点不识别 stream_options，设置 OPENAI_STREAM_USAGE=false。
+供应商未返回用量时 usage 为 null。未配置密钥或模型时，已认证聊天请求返回 503。
+
+先使用上文 POST /users 得到 $created.token。以下 PowerShell 示例延续同一个会话。
+
+    $headers = @{ Authorization = "Bearer $($created.token)" }
+    $payload = @{ message = '介绍一下你自己' } | ConvertTo-Json -Compress
+    $turn = Invoke-RestMethod "$base/api/chat" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($payload))
+    $turn.content
+    $next = @{ message = '用一句话总结'; conversationId = $turn.conversationId } | ConvertTo-Json -Compress
+    $next | curl.exe -N -H "Authorization: $($headers.Authorization)" -H 'Content-Type: application/json' --data-binary '@-' "$base/api/chat/stream"
+
+浏览器中使用 fetch POST 和 ReadableStream，按空行拆分 SSE 帧，跨网络分块保留不完整的 UTF-8 和帧。
+start 返回会话 ID，delta 携带增量 content，done 返回 conversationId、runId、model、durationMs 和 usage。
+流开启前的错误使用 HTTP JSON。流开启后的错误为 error 事件，只有 done 表示已完成落库。
+同一会话正在执行时返回 409，其他用户的会话与不存在的会话统一返回 404。
+上下文取最近最多 10 个成功轮次的输入与输出，历史正文最多 24000 个 UTF-16 代码单元，不含当前输入。
+请求失败保留用户消息。数据库整体不可用或进程异常中断可能遗留 RUNNING，重试前先核实相应执行状态。
+不要在消息中粘贴密码、密钥或其他敏感信息，消息正文和运行记录会保存在数据库。
+
+npm run test:chat 使用真实 HTTP、官方 SDK、本机模拟模型和当前 DATABASE_URL，测试后删除本次记录。
+建议使用独立测试库。测试不依赖外部密钥和模型额度。
