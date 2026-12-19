@@ -1,7 +1,36 @@
+# Dependencies, builds and generated Prisma client
 node_modules/
 dist/
+src/generated/prisma/
+*.tsbuildinfo
+
+# Local configuration and credentials
 .env
 .env.*
 !.env.example
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs, test output and caches
 *.log
-src/generated/prisma/
+coverage/
+.nyc_output/
+.cache/
+*.cpuprofile
+*.heapsnapshot
+
+# Local PostgreSQL backups
+*.dump
+*.backup
+/backups/
+
+# Editor and OS files
+.idea/
+.vscode/*
+!.vscode/settings.json
+.DS_Store
+Thumbs.db
+desktop.ini
