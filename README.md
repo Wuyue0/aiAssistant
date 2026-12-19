@@ -126,8 +126,7 @@ AGENT_MAX_STEPS 默认 8，范围 1 到 100，计入最终回答。单步可以�
 
 成功响应包含 currentStep、modelCalls、toolCallCount、usage 和 durationMs。
 toolCallCount 统计交给执行器的次数，包含参数校验失败，排除未派发的调用。
-任一模型轮次缺失 usage 时汇总为 null。中间消息和工具结果仅保存在本次运行的内存中，
-数据库保存最终回复和执行摘要。普通聊天和 SSE 保留原有路径，不使用工具循环。
+任一模型轮次缺失 usage 时汇总为 null。Agent 中间消息和工具结果随关键节点快照写入数据库。普通聊天和 SSE 保留原有路径，不使用工具循环。
 
 npm run test:loop 可离线运行。npm run test:chat 使用配置的 PostgreSQL 和本机模拟模型，
 覆盖 SDK 请求中的 assistant.tool_calls 与 tool_call_id 配对，不需要外部模型凭证。
@@ -174,3 +173,34 @@ AGENT_RUN_TIMEOUT_MS 默认 120000（1～3600000 毫秒），从 Runtime.run 开
 - 如需成本上限，按实际模型填写 AGENT_INPUT_USD_PER_MILLION 和 AGENT_OUTPUT_USD_PER_MILLION，
   再设置 AGENT_MAX_COST_USD。未提供单价时 costUsd 为 null。成本仅作运行控制，实际结算以供应商为准。
 - npm run test:governance 运行离线治理测试。npm run test:chat 覆盖本地 SDK、HTTP 和 PostgreSQL 联调。
+
+## 6.8 Agent 运行记录与恢复
+
+部署时先运行 npm run db:deploy 和 npm run db:generate。通过 npm run test:chat
+使用本地模拟模型和已配置的测试 PostgreSQL 验证。普通聊天沿用现有流程。
+新 Agent 运行标记为 isAgent，旧记录不推断类型，不自动回放。
+
+以下接口都使用已有的 Authorization Bearer 凭证，数据按当前用户隔离。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | /api/agent/runs?offset=0 | 按启动时间倒序，每页最多 30 条 |
+| GET | /api/agent/runs?interrupted=true | 查找 RUNNING 且租约已过期的候选记录 |
+| GET | /api/agent/runs/:runId | 运行汇总、工具摘要和逐次模型请求 |
+| POST | /api/agent/runs/:runId/resume | 无请求体，原子认领并从已验证的检查点继续 |
+
+重启后先查候选，再按需 POST 恢复。不会扫描并重放所有 RUNNING 记录。
+运行租约为单次运行总超时加 15 秒提交缓冲，使用应用服务器时钟，多机需对时。
+每次写入校验用户、会话、租约、版本与运行状态。竞争失败、活跃或已结束返回 409。
+客户端丢失成功响应时先查询原 runId。重复提交新对话请求仍会创建新运行。
+
+快照包含消息、调用结果、累计用量与已记录的活动耗时。停机等待时间不计入恢复后的运行预算。
+已完成的工具按调用 ID 复用结果。仅允许当前无需额外权限的加法、乘法工具恢复，
+未完成的读取最多补跑一次。模型请求结果不明、写操作、损坏的最新快照、权限变化或记录不符时，
+保守转入 NEEDS_REVIEW，阻止会话继续执行。运维须先向外部系统核对副作用。
+没有自动核销或强制重跑接口。仅凭本地事务无法保证外部写操作恰好执行一次。
+
+工具参数保留原始 JSON 字符串，便于核对协议及非法输入。快照和内部审计表可能包含用户业务内容，
+需限制数据库访问并按部署要求设置保留周期。运行查询只返回白名单字段。
+模型重试按请求计数，toolCallId 按逻辑调用唯一，attempts 记录实际派发次数。
+模型缺失 usage 时单次用量保留 null，汇总使用 usageSource 标记估算来源。

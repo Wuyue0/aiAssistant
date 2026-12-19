@@ -18,7 +18,7 @@ const tokens = (usage?: Usage | null) => usage ? {
 
 export type ModelFailure = 'CLIENT_DISCONNECTED' | 'MODEL_TIMEOUT' | 'MODEL_REQUEST_FAILED' | 'INVALID_TOOL_CALL'
 export class ModelError extends Error {
-  constructor(readonly code: ModelFailure, readonly retryable = false, readonly afterMs?: number) { super(code) }
+  constructor(readonly code: ModelFailure, readonly retryable = false, readonly afterMs?: number, readonly requestId?: string) { super(code) }
 }
 
 type Provider = NonNullable<ReturnType<typeof createModelClient>>
@@ -51,6 +51,7 @@ async function requestCompletion(
   let usage: ReturnType<typeof tokens> = null
   let finished = false
   let actualModel = model
+  let requestId: string | undefined
   try {
     if (!onDelta) {
       const result = await client.chat.completions.create({
@@ -59,9 +60,10 @@ async function requestCompletion(
         ...(tools?.length ? { tools: tools.map(def => toOpenAITool(def)) } : {}),
       }, { signal })
       signal.throwIfAborted()
+      requestId = result._request_id ?? result.id
       const choice = result.choices[0]
       if (limit && choice?.finish_reason === 'length') {
-        return { content: choice.message.content ?? '', usage: tokens(result.usage), truncated: true,
+        return { requestId, content: choice.message.content ?? '', usage: tokens(result.usage), truncated: true,
           model: result.model || model, durationMs: Math.round(performance.now() - start) }
       }
       const calls = choice?.message?.tool_calls
@@ -70,6 +72,7 @@ async function requestCompletion(
           throw new ModelError('INVALID_TOOL_CALL')
         }
         return {
+          model: result.model || model, requestId,
           content: choice.message.content ?? null,
           usage: tokens(result.usage),
           calls: calls.map(call => {
@@ -102,6 +105,7 @@ async function requestCompletion(
     signal.throwIfAborted()
     if (!finished || !content.trim()) throw new Error('Incomplete response')
     return { content, model: actualModel, usage,
+      ...(tools && requestId ? { requestId } : {}),
       ...(!usage && onDelta ? { estimatedUsage: estimateUsage(messages, content) } : {}),
       durationMs: Math.round(performance.now() - start) }
   } catch (error) {
@@ -114,7 +118,7 @@ async function requestCompletion(
     if (error instanceof OpenAI.APIError) {
       const transient = [408, 429, 500, 502, 503, 504].includes(error.status ?? 0)
         && !['insufficient_quota', 'billing_hard_limit_reached'].includes(error.code ?? '')
-      throw new ModelError('MODEL_REQUEST_FAILED', transient, retryAfterMs(error.headers?.get('retry-after')))
+      throw new ModelError('MODEL_REQUEST_FAILED', transient, retryAfterMs(error.headers?.get('retry-after')), error.requestID ?? undefined)
     }
     throw new ModelError('MODEL_REQUEST_FAILED')
   } finally {

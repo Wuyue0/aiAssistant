@@ -4,10 +4,10 @@ import type { ToolErrorCode, ToolExecutionResult } from '../tools/tool.types.js'
 export type AgentStatus = 'IDLE' | 'RUNNING' | 'WAITING_TOOL' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
 export type AgentFailure = ToolErrorCode | 'INVALID_TOOL_CALL' | 'MAX_STEPS_EXCEEDED'
   | 'AGENT_RUN_TIMEOUT' | 'LLM_REQUEST_FAILED' | 'LLM_TIMEOUT' | 'AGENT_CANCELLED'
-  | 'BUDGET_EXCEEDED' | 'LOOP_DETECTED' | 'AGENT_EXECUTION_FAILED'
+  | 'DATABASE_ERROR' | 'BUDGET_EXCEEDED' | 'LOOP_DETECTED' | 'AGENT_EXECUTION_FAILED'
 
 export class AgentError extends Error {
-  constructor(readonly code: AgentFailure, readonly retryable = false, readonly retryAfterMs?: number) { super(code) }
+  constructor(readonly code: AgentFailure, readonly retryable = false, readonly retryAfterMs?: number, readonly requestId?: string) { super(code) }
 }
 
 export interface AgentState extends Pick<AgentContext, 'runId' | 'userId' | 'conversationId'> {
@@ -21,6 +21,7 @@ export interface AgentState extends Pick<AgentContext, 'runId' | 'userId' | 'con
   usage: Usage | null
   budget?: { tokens: Usage; source: 'actual' | 'estimated' | 'mixed'; costUsd: number | null }
   messages: AgentMessage[]
+  elapsedMs?: number
   startedAt: Date | null
   completedAt: Date | null
   error: AgentFailure | null

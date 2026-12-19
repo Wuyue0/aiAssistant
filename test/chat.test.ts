@@ -21,6 +21,7 @@ test('chat over HTTP with PostgreSQL and a local OpenAI-compatible endpoint', as
     const text = messages.at(-1).content
     const usage = { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 }
     const model = 'local-test'
+    res.setHeader('x-request-id', 'mock-' + prompts.length)
     res.on('close', () => closed.add(text))
     if (text === 'agent-abort') return
     if (text === 'auth-error') return res.writeHead(401).end()
@@ -296,4 +297,6 @@ test('chat over HTTP with PostgreSQL and a local OpenAI-compatible endpoint', as
     assert.ok(closed.has('agent-abort'))
     assert.equal(await db.agentRun.count({ where }), 1)
   })
+  const { persistenceTests } = await import('./agent-persistence.js')
+  await t.test('Agent persistence', child => persistenceTests(child, db, base, ids, a, b, () => prompts.length))
 })

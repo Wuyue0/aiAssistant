@@ -15,8 +15,8 @@ export type AgentMessage =
   | { role: 'assistant'; content: string | null; calls: Call[] }
   | { role: 'tool'; callId: string; content: string }
 
-export type FinalAnswer = { content: string; truncated?: boolean; usage?: Usage | null }
-export type ToolDecision = { calls: Call[]; content: string | null; usage?: Usage | null }
+export type FinalAnswer = { model?: string; requestId?: string; content: string; truncated?: boolean; usage?: Usage | null }
+export type ToolDecision = { model?: string; requestId?: string; calls: Call[]; content: string | null; usage?: Usage | null }
 
 export type AgentModel<T extends FinalAnswer> = (
   messages: AgentMessage[],

@@ -1,16 +1,15 @@
-import type { AgentModel } from '../agent/runtime/agent-context.js'
 import { z } from 'zod'
-import { complete, decide, ModelError, type Prompt } from '../llm/llm.service.js'
+import { complete, ModelError, type Prompt } from '../llm/llm.service.js'
 import type { createModelClient } from '../llm/llm.client.js'
 import type { chatRepository } from './chat.repository.js'
-import { ChatError, type Answer, type ChatEvents, type ChatInput, type Identity } from './chat.types.js'
+import { ChatError, type ChatEvents, type ChatInput, type Identity } from './chat.types.js'
 
 const turn = z.object({
   input: z.object({ message: z.string() }),
   output: z.object({ content: z.string() }),
 })
 
-function prompt(history: unknown[], message: string): Prompt {
+export function prompt(history: unknown[], message: string): Prompt {
   const messages: Prompt = []
   let remaining = 24000
   for (const row of history) {
@@ -28,18 +27,9 @@ function prompt(history: unknown[], message: string): Prompt {
   ]
 }
 
-type Begin = ReturnType<typeof chatRepository>['begin']
-type ExecuteTurn = (
-  run: Awaited<ReturnType<Begin>>['run'],
-  messages: Prompt,
-  signal: AbortSignal,
-  invoke: AgentModel<Answer>,
-) => ReturnType<typeof complete>
-
 export function chatService(
   repo: ReturnType<typeof chatRepository>,
   provider: ReturnType<typeof createModelClient>,
-  execute?: ExecuteTurn,
 ) {
   return async (identity: Identity, input: ChatInput, signal: AbortSignal, events?: ChatEvents) => {
     if (!provider) throw new ChatError('MODEL_NOT_CONFIGURED')
@@ -49,10 +39,7 @@ export function chatService(
       await events?.start(run.conversationId)
       signal.throwIfAborted()
       const messages = prompt(history, input.message)
-      const invoke: AgentModel<Answer> = (items, abort, tools, limit) => decide(provider, items, abort, tools, limit)
-      const answer = execute
-        ? await execute(run, messages, signal, invoke)
-        : await complete(provider, messages, signal, events?.delta)
+      const answer = await complete(provider, messages, signal, events?.delta)
       signal.throwIfAborted()
       await repo.finish(run, answer)
       return { conversationId: run.conversationId, runId: run.id, ...answer }

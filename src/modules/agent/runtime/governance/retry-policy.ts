@@ -26,8 +26,11 @@ export function retryDelay(attempt: number, policy: RetryPolicy, after = 0) {
 
 export async function requestModel<T>(
   parent: AbortSignal, policy: RetryPolicy, invoke: (signal: AbortSignal) => Promise<T>,
+  audit?: { start(): Promise<void>; fail(error: AgentError): Promise<void> },
 ) {
   for (let attempt = 0; ; attempt++) {
+    parent.throwIfAborted()
+    if (audit) await audit.start()
     parent.throwIfAborted()
     const timeout = new AgentError('LLM_TIMEOUT')
     const timer = deadline(parent, policy.modelTimeoutMs ?? 60000, timeout)
@@ -36,10 +39,11 @@ export async function requestModel<T>(
       const response = await waitFor(invoke(timer.signal), timer.signal)
       timer.check()
       return response
-    } catch (error) {
+    } catch (cause) {
+      const error = parent.aborted ? (parent.reason instanceof AgentError ? parent.reason : new AgentError('AGENT_CANCELLED'))
+        : timer.signal.aborted ? timeout : cause instanceof AgentError ? cause : new AgentError('LLM_REQUEST_FAILED')
+      if (audit) await audit.fail(error)
       parent.throwIfAborted()
-      if (timer.signal.aborted) throw timeout
-      if (!(error instanceof AgentError)) throw new AgentError('LLM_REQUEST_FAILED')
       if (error.code !== 'LLM_REQUEST_FAILED' || !error.retryable || attempt >= (policy.maxRetries ?? 2)) throw error
       delay = retryDelay(attempt, policy, error.retryAfterMs)
       if (delay === null) throw error

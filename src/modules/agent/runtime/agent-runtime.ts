@@ -22,7 +22,8 @@ export class AgentRuntime<T extends FinalAnswer> implements AgentRun<T> {
     model: AgentModel<T>,
     options?: LoopOptions,
   ) {
-    this.current = initialState(context, messages)
+    this.current = options?.restore ? structuredClone(options.restore.state) : initialState(context, messages)
+    this.current.status = 'IDLE'
     this.loop = new AgentLoop(model, options)
     this.timeoutMs = options?.runTimeoutMs ?? 120_000
     if (!Number.isInteger(this.timeoutMs) || this.timeoutMs < 1 || this.timeoutMs > 3_600_000) {
@@ -41,13 +42,15 @@ export class AgentRuntime<T extends FinalAnswer> implements AgentRun<T> {
   async run(): Promise<T> {
     const state = this.current
     if (state.status !== 'IDLE') throw new Error('AgentRun has already started')
-    state.startedAt = new Date()
+    state.startedAt ??= new Date()
     state.status = 'RUNNING'
     const timeout = new AgentError('AGENT_RUN_TIMEOUT')
     const parent = AbortSignal.any([this.context.signal, this.cancellation.signal])
-    const timer = deadline(parent, this.timeoutMs, timeout)
+    const remaining = this.timeoutMs - (state.elapsedMs ?? 0)
+    const timer = deadline(parent, Math.max(1, remaining), timeout)
     const { signal } = timer
     try {
+      if (remaining <= 0) throw timeout
       const answer = await this.loop.run({ ...this.context, signal }, state)
       timer.check()
       state.status = 'COMPLETED'

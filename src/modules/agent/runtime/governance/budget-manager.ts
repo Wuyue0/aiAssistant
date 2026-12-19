@@ -28,6 +28,11 @@ export class BudgetManager {
   private actual = 0
 
   constructor(private state: AgentState, private limits: Limits = {}) {
+    if (state.budget) {
+      Object.assign(this.tokens, state.budget.tokens)
+      this.actual = Number(state.budget.source !== 'estimated')
+      this.estimated = Number(state.budget.source !== 'actual')
+    }
     if (limits.maxCostUsd !== undefined && this.cost(1, 1) === null) throw new RangeError('Missing model prices')
   }
 

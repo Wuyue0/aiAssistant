@@ -5,7 +5,7 @@ type Run = { id: string; userId: string; conversationId: string }
 
 export function chatRepository(db: Database) {
   return {
-    begin(userId: string, input: ChatInput, model: string) {
+    begin(userId: string, input: ChatInput, model: string, lease?: { leaseId: string; leaseUntil: Date }) {
       return db.$transaction(async tx => {
         let conversationId = input.conversationId
         if (!conversationId) {
@@ -19,7 +19,7 @@ export function chatRepository(db: Database) {
         const locked = await tx.conversation.updateMany({ where: owner, data: { updatedAt: new Date() } })
         if (!locked.count) throw new ChatError('CONVERSATION_NOT_FOUND')
         const scope = { userId, conversationId }
-        const active = await tx.agentRun.findFirst({ where: { ...scope, status: 'RUNNING' } })
+        const active = await tx.agentRun.findFirst({ where: { ...scope, status: { in: ['RUNNING', 'NEEDS_REVIEW'] } } })
         if (active) throw new ChatError('CONVERSATION_BUSY')
 
         const history = await tx.agentRun.findMany({
@@ -29,7 +29,7 @@ export function chatRepository(db: Database) {
           take: 10,
         })
         const run = await tx.agentRun.create({
-          data: { ...scope, input: { message: input.message, model } },
+          data: { ...scope, ...lease, isAgent: !!lease, input: { message: input.message, model } },
           select: { id: true, userId: true, conversationId: true },
         })
         await tx.message.create({ data: {

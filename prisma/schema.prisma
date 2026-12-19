@@ -27,6 +27,7 @@ enum ExecutionStatus {
   SUCCEEDED
   FAILED
   CANCELLED
+  NEEDS_REVIEW
 }
 
 model User {
@@ -67,34 +68,84 @@ model Message {
 }
 
 model AgentRun {
-  id             String          @id @default(uuid()) @db.Uuid
-  conversationId String          @db.Uuid
-  userId         String          @db.Uuid
-  status         ExecutionStatus @default(RUNNING)
-  input          Json            @db.JsonB
-  output         Json?           @db.JsonB
-  startedAt      DateTime        @default(now()) @db.Timestamptz(3)
-  completedAt    DateTime?       @db.Timestamptz(3)
-  error          String?
-  conversation   Conversation    @relation(fields: [userId, conversationId], references: [userId, id], onDelete: Restrict, onUpdate: Restrict)
-  toolCalls      ToolCall[]
+  id                String          @id @default(uuid()) @db.Uuid
+  conversationId    String          @db.Uuid
+  userId            String          @db.Uuid
+  status            ExecutionStatus @default(RUNNING)
+  input             Json            @db.JsonB
+  output            Json?           @db.JsonB
+  startedAt         DateTime        @default(now()) @db.Timestamptz(3)
+  completedAt       DateTime?       @db.Timestamptz(3)
+  error             String?
+  conversation      Conversation    @relation(fields: [userId, conversationId], references: [userId, id], onDelete: Restrict, onUpdate: Restrict)
+  toolCalls         ToolCall[]
+  modelCalls        ModelCall[]
+  snapshots         AgentSnapshot[]
+  isAgent           Boolean         @default(false)
+  currentStep       Int             @default(0)
+  totalInputTokens  Int             @default(0)
+  totalOutputTokens Int             @default(0)
+  totalToolCalls    Int             @default(0)
+  usageSource       String?
+  version           Int             @default(0)
+  leaseId           String?         @db.Uuid
+  leaseUntil        DateTime?       @db.Timestamptz(3)
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime        @default(now()) @updatedAt @db.Timestamptz(3)
 
+  @@index([userId, isAgent, status, leaseUntil])
   @@index([userId, conversationId, startedAt])
   @@index([userId, startedAt])
 }
 
 model ToolCall {
-  id         String          @id @default(uuid()) @db.Uuid
-  agentRunId String          @db.Uuid
-  toolName   String          @db.VarChar(128)
-  arguments  Json            @db.JsonB
-  result     Json?           @db.JsonB
-  status     ExecutionStatus @default(PENDING)
+  id            String          @id @default(uuid()) @db.Uuid
+  agentRunId    String          @db.Uuid
+  toolCallId    String          @default(uuid())
+  executionType String?
+  attempts      Int             @default(0)
+  startedAt     DateTime?       @db.Timestamptz(3)
+  completedAt   DateTime?       @db.Timestamptz(3)
+  toolName      String          @db.VarChar(128)
+  arguments     Json            @db.JsonB
+  result        Json?           @db.JsonB
+  status        ExecutionStatus @default(PENDING)
   /// Milliseconds
-  duration   Int?
-  error      String?
-  createdAt  DateTime        @default(now()) @db.Timestamptz(3)
-  agentRun   AgentRun        @relation(fields: [agentRunId], references: [id], onDelete: Restrict)
+  duration      Int?
+  error         String?
+  createdAt     DateTime        @default(now()) @db.Timestamptz(3)
+  agentRun      AgentRun        @relation(fields: [agentRunId], references: [id], onDelete: Cascade)
 
+  @@unique([agentRunId, toolCallId])
   @@index([agentRunId, createdAt])
+}
+
+model ModelCall {
+  id           String          @id @default(uuid()) @db.Uuid
+  agentRunId   String          @db.Uuid
+  agentRun     AgentRun        @relation(fields: [agentRunId], references: [id], onDelete: Cascade)
+  attempt      Int
+  step         Int
+  provider     String
+  model        String
+  requestId    String?
+  inputTokens  Int?
+  outputTokens Int?
+  duration     Int?
+  status       ExecutionStatus @default(RUNNING)
+  error        String?
+  startedAt    DateTime        @default(now()) @db.Timestamptz(3)
+  completedAt  DateTime?       @db.Timestamptz(3)
+
+  @@unique([agentRunId, attempt])
+}
+
+model AgentSnapshot {
+  runId     String   @db.Uuid
+  run       AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  version   Int
+  state     Json     @db.JsonB
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([runId, version])
 }

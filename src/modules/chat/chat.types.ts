@@ -11,6 +11,9 @@ export type ChatEvents = {
 }
 
 const errors = {
+  RUN_NOT_FOUND: [404, '任务不存在'],
+  RUN_NOT_AVAILABLE: [409, '运行中或已结束，无法认领'],
+  NEEDS_REVIEW: [409, '执行状态需要人工核对'],
   LLM_REQUEST_FAILED: [502, '模型请求失败'],
   LLM_TIMEOUT: [504, '模型调用超时'],
   LOOP_DETECTED: [422, '工具调用重复或连续失败'],

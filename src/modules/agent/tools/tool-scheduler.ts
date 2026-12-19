@@ -1,3 +1,4 @@
+import type { Journal, RestorePoint } from '../runtime/journal.js'
 import { callKey, type LoopGuard } from '../runtime/governance/loop-guard.js'
 import type { z } from 'zod'
 import type { AgentContext, Call } from '../runtime/agent-context.js'
@@ -6,6 +7,8 @@ import type { ToolRegistry } from './tool-registry.js'
 import type { ToolExecutionResult, ToolExecutor, ToolMetadata } from './tool.types.js'
 
 export interface SchedulingOptions {
+  journal?: Journal
+  restore?: RestorePoint
   registry: ToolRegistry
   executor: ToolExecutor
   maxConcurrency?: number
@@ -93,7 +96,7 @@ export class ToolScheduler {
             halt('LOOP_DETECTED')
             return
           }
-          const outcome = await this.dispatch(call, context, tools[i]?.metadata)
+          const outcome = await this.recordedDispatch(call, context, tools[i])
           results[i] = outcome
           if ('error' in outcome) halt(outcome.error)
           if ('result' in outcome && !outcome.result.success && !outcome.result.error.recoverable) {
@@ -114,6 +117,21 @@ export class ToolScheduler {
       if (settled.some(item => item.status === 'rejected')) halt('AGENT_EXECUTION_FAILED')
     }
     return { results, failure }
+  }
+
+  private async recordedDispatch(call: Call, context: AgentContext, tool: ReturnType<ToolRegistry['get']>): Promise<Outcome> {
+    const { journal, restore, registry } = this.options
+    const cached = restore?.cached.get(call.id)
+    if (cached) return { result: cached }
+    try {
+      if (journal) await journal.createToolCall(call, tool?.metadata?.executionType)
+      if (registry.get(call.name) !== tool) return { error: 'AGENT_EXECUTION_FAILED' }
+      const outcome = await this.dispatch(call, context, tool?.metadata)
+      if (journal && 'result' in outcome) await journal.updateToolCall(call, outcome.result)
+      return outcome
+    } catch {
+      return { error: 'DATABASE_ERROR' }
+    }
   }
 
   private async dispatch(call: Call, context: AgentContext, meta?: ToolMetadata): Promise<Outcome> {
