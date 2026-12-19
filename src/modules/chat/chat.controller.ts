@@ -7,10 +7,11 @@ import { ChatError } from './chat.types.js'
 
 export function chatController(chat: ReturnType<typeof chatService>, users: ReturnType<typeof userService>) {
   return (stream: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
-    const raw = reply.raw
+    const raw = reply.raw //Node.js 原生的 HTTP ServerResponse 对象
+    // 信号控制器
     const client = new AbortController()
     const cancel = () => client.abort()
-    raw.once('close', cancel)
+    raw.once('close', cancel) // 相应控制绑定cancel事件
     const send = async (event: string, data: unknown, signal = client.signal) => {
       client.signal.throwIfAborted()
       if (!raw.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n')) {
@@ -47,7 +48,7 @@ export function chatController(chat: ReturnType<typeof chatService>, users: Retu
       if (!raw.headersSent) return reply.code(failure.statusCode).send(failure.body)
       await send('error', failure.body).catch(() => cancel())
     } finally {
-      raw.off('close', cancel)
+      raw.off('close', cancel) // 请求处理结束后还会移除监听器
       if (stream && raw.headersSent && !raw.writableEnded && !raw.destroyed) raw.end()
     }
   }
