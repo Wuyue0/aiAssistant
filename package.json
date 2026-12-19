@@ -18,7 +18,9 @@
     "test:tools": "tsx --test test/tool-registry.test.ts",
     "test:executor": "tsx --test test/tool-executor.test.ts",
     "test:schema": "tsx --test test/tool-schema.test.ts",
-    "test:loop": "tsx --test test/agent-loop.test.ts"
+    "test:loop": "tsx --test test/agent-loop.test.ts",
+    "test:governance": "tsx --test test/governance.test.ts",
+    "test:scheduler": "tsx --test test/tool-scheduler.test.ts"
   },
   "engines": {
     "node": ">=24.0.0 <25"

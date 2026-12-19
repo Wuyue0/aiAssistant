@@ -1,3 +1,4 @@
+import { deadline, waitFor } from '../runtime/governance/timeout-manager.js'
 import { randomUUID } from 'node:crypto'
 import type { AgentContext } from '../runtime/agent-context.js'
 import type { ToolRegistry } from './tool-registry.js'
@@ -34,12 +35,13 @@ export class ToolExecutor implements ExecutorContract {
   async execute(toolName: string, raw: unknown, context: AgentContext): Promise<ToolExecutionResult> {
     const start = performance.now()
     const executionId = randomUUID()
-    const stats = () => ({ executionId, toolName, duration: Math.round(performance.now() - start) })
+    let writeStatus: ToolExecutionResult['writeStatus']
+    const stats = () => ({ executionId, toolName, ...(writeStatus && { writeStatus }), duration: Math.round(performance.now() - start) })
     const fail = (code: ToolErrorCode): ToolExecutionResult => {
       const info = stats()
       const log = this.options.logError ?? console.warn
       try {
-        log({ executionId, code, duration: info.duration })
+        log({ executionId, code, duration: info.duration, ...(writeStatus && { writeStatus }) })
       } catch {
         // A broken logger must not change the execution result.
       }
@@ -51,27 +53,16 @@ export class ToolExecutor implements ExecutorContract {
 
     const tool = this.registry.get(toolName)
     if (!tool) return fail('TOOL_NOT_FOUND')
+    if (tool.metadata?.executionType === 'WRITE') writeStatus = 'NOT_STARTED'
     const parent = context.signal
     if (parent.aborted) return fail('TOOL_CANCELLED')
 
-    const controller = new AbortController()
-    const { signal } = controller
-    const timeout = tool.metadata?.timeoutMs ?? this.timeoutMs
-    const deadline = start + timeout
-    const cancel = () => controller.abort('TOOL_CANCELLED')
-    const expire = () => controller.abort('TOOL_TIMEOUT')
-    const timer = setTimeout(expire, timeout)
-    parent.addEventListener('abort', cancel, { once: true })
-
+    const timeout = new Error('TOOL_TIMEOUT')
+    const timer = deadline(parent, tool.metadata?.timeoutMs ?? this.timeoutMs, timeout)
+    const { signal, check: checkpoint } = timer
     const trusted: AgentContext = Object.freeze({
       ...context, signal, permissions: Object.freeze([...(context.permissions ?? [])]),
     })
-    // Synchronous work can delay timers. Check before crossing each side-effect boundary.
-    const checkpoint = () => {
-      if (performance.now() >= deadline) expire()
-      signal.throwIfAborted()
-    }
-
     const perform = async (): Promise<ToolExecutionResult> => {
       let input: unknown = raw
       if (typeof raw === 'string') {
@@ -90,26 +81,24 @@ export class ToolExecutor implements ExecutorContract {
       }
 
       checkpoint()
+      if (writeStatus) writeStatus = 'UNKNOWN'
       const data = await tool.execute(parsed.data, trusted)
+      if (writeStatus) {
+        writeStatus = 'SUCCEEDED'
+        if (signal.aborted) console.info({ executionId, writeStatus })
+      }
       checkpoint()
       return { ...stats(), success: true, data: data ?? null, error: null }
     }
 
     // Bound caller wait even when a tool ignores signal. Only the tool can stop its own I/O.
-    let stop!: () => void
-    const stopped = new Promise<never>((_, reject) => {
-      stop = () => reject(signal.reason)
-      signal.addEventListener('abort', stop, { once: true })
-    })
     try {
-      return await Promise.race([perform(), stopped])
+      return await waitFor(perform(), signal)
     } catch {
-      if (signal.aborted) return fail(signal.reason === 'TOOL_TIMEOUT' ? 'TOOL_TIMEOUT' : 'TOOL_CANCELLED')
+      if (signal.aborted) return fail(signal.reason === timeout ? 'TOOL_TIMEOUT' : 'TOOL_CANCELLED')
       return fail('TOOL_EXECUTION_FAILED')
     } finally {
-      clearTimeout(timer)
-      parent.removeEventListener('abort', cancel)
-      signal.removeEventListener('abort', stop)
+      timer.close()
     }
   }
 }

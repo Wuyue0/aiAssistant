@@ -11,8 +11,14 @@ export type ChatEvents = {
 }
 
 const errors = {
+  LLM_REQUEST_FAILED: [502, '模型请求失败'],
+  LLM_TIMEOUT: [504, '模型调用超时'],
+  LOOP_DETECTED: [422, '工具调用重复或连续失败'],
+  BUDGET_EXCEEDED: [422, '运行预算已耗尽'],
+  AGENT_CANCELLED: [499, '任务已取消'],
+  AGENT_RUN_TIMEOUT: [504, 'Agent 运行超时'],
   AGENT_EXECUTION_FAILED: [500, '任务执行失败'],
-  STEP_LIMIT_EXCEEDED: [422, '模型决策步数达到上限'],
+  MAX_STEPS_EXCEEDED: [422, '模型决策步数达到上限'],
   INVALID_TOOL_CALL: [502, '工具调用格式或关联无效'],
   TOOL_NOT_FOUND: [422, '工具不存在'],
   TOOL_TIMEOUT: [504, '工具执行超时'],

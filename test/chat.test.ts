@@ -22,6 +22,14 @@ test('chat over HTTP with PostgreSQL and a local OpenAI-compatible endpoint', as
     const usage = { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 }
     const model = 'local-test'
     res.on('close', () => closed.add(text))
+    if (text === 'agent-abort') return
+    if (text === 'auth-error') return res.writeHead(401).end()
+    if (text === 'quota') return res.writeHead(429, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ error: { code: 'insufficient_quota' } }))
+    if (prompts.filter(row => row.at(-1)?.content === text).length === 1) {
+      if (text === 'rate-limit') return res.writeHead(429, { 'Retry-After': '0' }).end()
+      if (text === 'network-reset') return res.destroy()
+    }
     if (text === 'tool-protocol') {
       const names = tools?.map((tool: { function: { name: string } }) => tool.function.name)
       if (names?.join(',') !== 'add_numbers,multiply_numbers') return res.writeHead(400).end()
@@ -71,7 +79,7 @@ test('chat over HTTP with PostgreSQL and a local OpenAI-compatible endpoint', as
       return
     }
     emit({ choices: [{ delta: { content: '好' }, finish_reason: 'stop' }] })
-    emit({ choices: [], usage })
+    if (text !== 'missing-usage') emit({ choices: [], usage })
     res.end('data: [DONE]\n\n')
   })
   await new Promise<void>(resolve => mock.listen(0, '127.0.0.1', resolve))
@@ -80,6 +88,7 @@ test('chat over HTTP with PostgreSQL and a local OpenAI-compatible endpoint', as
   assert.ok(address && typeof address !== 'string')
   Object.assign(process.env, {
     OPENAI_API_KEY: key, OPENAI_BASE_URL: 'http://127.0.0.1:' + address.port + '/v1',
+    AGENT_RETRY_BASE_MS: '5', AGENT_MAX_RETRIES: '2',
     OPENAI_STREAM_USAGE: 'true', OPENAI_MODEL: 'local-test', MODEL_TIMEOUT_MS: '1500', LOG_LEVEL: 'silent',
   })
   const { config } = await import('../src/config/index.js')
@@ -248,5 +257,43 @@ test('chat over HTTP with PostgreSQL and a local OpenAI-compatible endpoint', as
     assert.equal(await db.agentRun.count({
       where: { ...scope, status: 'FAILED', input: { path: ['message'], equals: 'fail' } },
     }), 2)
+  })
+  await t.test('stream without final usage keeps estimate separate', async () => {
+    const response = await post({ message: 'missing-usage' }, true)
+    const text = await response.text()
+    assert.match(text, /"usage":null/)
+    assert.match(text, /"estimatedUsage":\{/)
+  })
+
+  const agent = (message: string, signal?: AbortSignal) => fetch(base + '/api/agent/test', {
+    method: 'POST', headers: { authorization: 'Bearer ' + a, 'content-type': 'application/json' },
+    body: JSON.stringify({ message, conversationId }), signal,
+  })
+  for (const message of ['network-reset', 'rate-limit', 'auth-error', 'quota']) {
+    await t.test('SDK retry classification ' + message, async () => {
+      const before = prompts.length
+      const response = await agent(message)
+      const retry = message === 'network-reset' || message === 'rate-limit'
+      assert.equal(response.status, retry ? 200 : 502)
+      assert.equal(prompts.length - before, retry ? 2 : 1)
+      const body = await response.json()
+      if (retry) assert.equal(body.modelCalls, 2)
+      else assert.equal(body.code, 'LLM_REQUEST_FAILED')
+    })
+  }
+
+  await t.test('agent HTTP disconnect cancels upstream and database run', async () => {
+    const controller = new AbortController()
+    const pending = agent('agent-abort', controller.signal)
+    for (let i = 0; i < 100 && prompts.at(-1)?.at(-1)?.content !== 'agent-abort'; i++) await delay(10)
+    controller.abort()
+    await assert.rejects(pending, { name: 'AbortError' })
+    const where = { ...scope, status: 'CANCELLED' as const, input: { path: ['message'], equals: 'agent-abort' } }
+    for (let i = 0; i < 100; i++) {
+      if (closed.has('agent-abort') && await db.agentRun.count({ where })) break
+      await delay(10)
+    }
+    assert.ok(closed.has('agent-abort'))
+    assert.equal(await db.agentRun.count({ where }), 1)
   })
 })

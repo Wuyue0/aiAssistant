@@ -79,7 +79,7 @@ test('follow-up calls can use earlier tool output', async () => {
 test('step limit prevents dispatch without a remaining decision', async () => {
   let count = 0
   const { runtime } = setup(async () => calls(call(String(++count))), 3)
-  await assert.rejects(runtime.run(), /STEP_LIMIT_EXCEEDED/)
+  await assert.rejects(runtime.run(), /MAX_STEPS_EXCEEDED/)
   assert.equal(runtime.state.currentStep, 3)
   assert.equal(runtime.state.modelCalls, 3)
   assert.equal(runtime.state.toolCalls.length, 2)
@@ -105,7 +105,7 @@ test('bad JSON, invalid parameters and unknown tools are recoverable', async () 
 test('failed model does not retain internal error details', async () => {
   const { runtime } = setup(async () => { throw new Error('private') })
   await assert.rejects(runtime.run())
-  assert.equal(runtime.state.error, 'MODEL_REQUEST_FAILED')
+  assert.equal(runtime.state.error, 'LLM_REQUEST_FAILED')
   assert.equal(runtime.state.status, 'FAILED')
   assert.doesNotMatch(JSON.stringify(runtime.state), /private/)
 })

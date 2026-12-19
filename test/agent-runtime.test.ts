@@ -17,11 +17,13 @@ test('IDLE snapshot is isolated from caller changes', () => {
 })
 
 test('RUNNING -> COMPLETED, one step and no duplicate execution', async () => {
-  const step = Promise.withResolvers<{ content: string }>()
+  let resolve!: (answer: { content: string }) => void
+  const step = new Promise<{ content: string }>(done => { resolve = done })
   const runtime = new AgentRuntime(context, messages, async (prompt, signal) => {
-    assert.equal(signal, context.signal)
+    assert.equal(signal.aborted, false)
+    assert.notEqual(signal, context.signal)
     assert.deepEqual(prompt, messages)
-    return step.promise
+    return step
   })
   const pending = runtime.run()
   const running = runtime.state
@@ -30,7 +32,7 @@ test('RUNNING -> COMPLETED, one step and no duplicate execution', async () => {
   assert.ok(running.startedAt)
   assert.equal(running.completedAt, null)
   await assert.rejects(runtime.run(), /already started/)
-  step.resolve({ content: 'hi' })
+  resolve({ content: 'hi' })
   assert.equal((await pending).content, 'hi')
   assert.equal(running.status, 'RUNNING')
   assert.equal(runtime.state.status, 'COMPLETED')
@@ -41,9 +43,9 @@ test('RUNNING -> COMPLETED, one step and no duplicate execution', async () => {
 
 test('model failure is rethrown without retaining provider details', async () => {
   const runtime = new AgentRuntime(context, messages, async () => { throw new Error('private detail') })
-  await assert.rejects(runtime.run(), /private detail/)
+  await assert.rejects(runtime.run(), /LLM_REQUEST_FAILED/)
   assert.equal(runtime.state.status, 'FAILED')
-  assert.equal(runtime.state.error, 'MODEL_REQUEST_FAILED')
+  assert.equal(runtime.state.error, 'LLM_REQUEST_FAILED')
   assert.deepEqual(runtime.state.messages, messages)
   assert.ok(runtime.state.completedAt)
 })

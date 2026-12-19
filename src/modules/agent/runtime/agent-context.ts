@@ -15,11 +15,12 @@ export type AgentMessage =
   | { role: 'assistant'; content: string | null; calls: Call[] }
   | { role: 'tool'; callId: string; content: string }
 
-export type FinalAnswer = { content: string; usage?: Usage | null }
+export type FinalAnswer = { content: string; truncated?: boolean; usage?: Usage | null }
 export type ToolDecision = { calls: Call[]; content: string | null; usage?: Usage | null }
 
 export type AgentModel<T extends FinalAnswer> = (
   messages: AgentMessage[],
   signal: AbortSignal,
   tools: readonly ModelToolDefinition[],
+  maxOutputTokens?: number,
 ) => Promise<T | ToolDecision>

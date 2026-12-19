@@ -1,15 +1,18 @@
+import { BudgetManager, type Limits } from './governance/budget-manager.js'
+import { LoopGuard, type GuardOptions } from './governance/loop-guard.js'
+import { requestModel, type RetryPolicy } from './governance/retry-policy.js'
 import { z } from 'zod'
-import type { ToolRegistry } from '../tools/tool-registry.js'
-import type { ToolExecutor, ToolExecutionResult } from '../tools/tool.types.js'
-import type { AgentContext, AgentModel, Call, FinalAnswer, Usage } from './agent-context.js'
+import { ToolScheduler, type SchedulingOptions } from '../tools/tool-scheduler.js'
+
+import type { AgentContext, AgentModel, Call, FinalAnswer } from './agent-context.js'
 import { AgentError, type AgentState } from './agent-state.js'
 
-export interface LoopOptions {
+export interface LoopOptions extends SchedulingOptions {
+  limits?: Limits
+  retry?: RetryPolicy
+  guard?: GuardOptions
   maxSteps: number
-  registry: ToolRegistry
-  executor: ToolExecutor
-  // Explicitly select public fields. Never forward a raw database or SDK response.
-  publicResult: (toolName: string, data: unknown) => z.core.util.JSONType
+  runTimeoutMs?: number
 }
 
 const batch = z.array(z.object({
@@ -18,18 +21,11 @@ const batch = z.array(z.object({
   arguments: z.string(),
 })).min(1)
 
-function addUsage(state: AgentState, usage?: Usage | null) {
-  if (state.modelCalls === 1) state.usage = usage ? { ...usage } : null
-  else if (!usage) state.usage = null
-  else if (state.usage) {
-    state.usage.promptTokens += usage.promptTokens
-    state.usage.completionTokens += usage.completionTokens
-    state.usage.totalTokens += usage.totalTokens
-  }
-}
-
 export class AgentLoop<T extends FinalAnswer> {
+  private readonly scheduler?: ToolScheduler
+
   constructor(private readonly model: AgentModel<T>, private readonly options?: LoopOptions) {
+    if (options) this.scheduler = new ToolScheduler(options)
     if (options && (!Number.isSafeInteger(options.maxSteps) || options.maxSteps < 1)) {
       throw new RangeError('Invalid maxSteps')
     }
@@ -38,29 +34,31 @@ export class AgentLoop<T extends FinalAnswer> {
   async run(context: AgentContext, state: AgentState): Promise<T> {
     const { signal } = context
     const maxSteps = this.options?.maxSteps ?? 1
+    const budget = new BudgetManager(state, this.options?.limits)
+    const guard = new LoopGuard(this.options?.guard)
     const seen = new Set<string>()
     signal.throwIfAborted()
     const definitions = this.options?.registry.getDefinitions() ?? []
     while (state.currentStep < maxSteps) {
       signal.throwIfAborted()
       state.currentStep++
-      state.modelCalls++
-      // The service injects the model. Keep provider-specific wire types outside this loop.
-      const decision = await this.model(structuredClone(state.messages), signal, definitions).catch(error => {
-        state.error = 'MODEL_REQUEST_FAILED'
-        throw error
+      const input = { messages: state.messages, tools: definitions }
+      const decision = await requestModel(signal, this.options?.retry ?? {}, attempt => {
+        const remaining = budget.beforeModel(input)
+        return this.model(structuredClone(state.messages), attempt, definitions, remaining)
       })
       signal.throwIfAborted()
-      addUsage(state, decision.usage)
+      budget.record(decision.usage, input, decision)
       if (!('calls' in decision)) {
-        if (!decision.content?.trim()) throw new AgentError('MODEL_REQUEST_FAILED')
+        if (decision.truncated) throw new AgentError('BUDGET_EXCEEDED')
+        if (!decision.content?.trim()) throw new AgentError('LLM_REQUEST_FAILED')
         state.messages.push({ role: 'assistant', content: decision.content })
         return decision
       }
 
       // Validate the whole batch before the first tool can have side effects.
       const parsed = batch.safeParse(decision.calls)
-      if (!parsed.success || !this.options || (decision.content !== null && typeof decision.content !== 'string')) {
+      if (!parsed.success || !this.scheduler || (decision.content !== null && typeof decision.content !== 'string')) {
         throw new AgentError('INVALID_TOOL_CALL')
       }
       for (const { id } of parsed.data) {
@@ -69,47 +67,36 @@ export class AgentLoop<T extends FinalAnswer> {
       }
       state.messages.push({ role: 'assistant', content: decision.content, calls: parsed.data })
       // Reserve a subsequent model turn to consume results.
-      if (state.currentStep === maxSteps) {
+      try {
+        if (state.currentStep === maxSteps) throw new AgentError('MAX_STEPS_EXCEEDED')
+        budget.checkBatch(parsed.data.length)
+      } catch (error) {
         for (const call of parsed.data) this.skip(state, call)
-        throw new AgentError('STEP_LIMIT_EXCEEDED')
+        throw error
       }
       state.status = 'WAITING_TOOL'
-      await this.executeBatch(context, state, parsed.data, this.options)
+      const { results, failure } = await this.scheduler.run(parsed.data, context, guard)
+      for (const [i, outcome] of results.entries()) {
+        const { id: callId, name } = parsed.data[i]
+        if ('result' in outcome) {
+          const { result } = outcome
+          state.toolCalls.push({ callId, result })
+          const payload = result.success ? { success: true, data: result.data } : { success: false, error: result.error }
+          state.messages.push({ role: 'tool', callId, content: JSON.stringify(payload) })
+        } else {
+          if ('error' in outcome) state.toolCalls.push({ callId, toolName: name, error: outcome.error })
+          const code = 'error' in outcome ? outcome.error : outcome.skipped
+          state.messages.push({ role: 'tool', callId, content: JSON.stringify({ success: false, error: { code } }) })
+        }
+      }
+      signal.throwIfAborted()
+      if (failure) throw new AgentError(failure)
       state.status = 'RUNNING'
     }
-    throw new AgentError('STEP_LIMIT_EXCEEDED')
+    throw new AgentError('MAX_STEPS_EXCEEDED')
   }
 
   private skip(state: AgentState, call: Call) {
     state.messages.push({ role: 'tool', callId: call.id, content: '{"success":false,"error":{"code":"NOT_EXECUTED"}}' })
-  }
-
-  private async executeBatch(context: AgentContext, state: AgentState, calls: Call[], options: LoopOptions) {
-    let attempted = 0
-    try {
-      for (const call of calls) {
-        context.signal.throwIfAborted()
-        attempted++
-        let safe: ToolExecutionResult
-        try {
-          const result = await options.executor.execute(call.name, call.arguments, context)
-          if (result.toolName !== call.name) throw new AgentError('INVALID_TOOL_CALL')
-          safe = result.success ? { ...result, data: options.publicResult(call.name, result.data) } : result
-          const payload = safe.success ? { success: true, data: safe.data } : { success: false, error: safe.error }
-          state.messages.push({ role: 'tool', callId: call.id, content: JSON.stringify(payload) })
-          state.toolCalls.push({ callId: call.id, result: safe })
-        } catch (error) {
-          // Dispatch happened. Never mark this call as skipped or repeat it on a projection failure.
-          const code = error instanceof AgentError ? error.code : 'AGENT_EXECUTION_FAILED'
-          state.messages.push({ role: 'tool', callId: call.id, content: JSON.stringify({ success: false, error: { code } }) })
-          state.toolCalls.push({ callId: call.id, toolName: call.name, error: code })
-          throw new AgentError(code)
-        }
-        context.signal.throwIfAborted()
-        if (!safe.success && !safe.error.recoverable) throw new AgentError(safe.error.code)
-      }
-    } finally {
-      for (const remaining of calls.slice(attempted)) this.skip(state, remaining)
-    }
   }
 }

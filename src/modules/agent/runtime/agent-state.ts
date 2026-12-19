@@ -2,11 +2,12 @@ import type { AgentContext, AgentMessage, Usage } from './agent-context.js'
 import type { ToolErrorCode, ToolExecutionResult } from '../tools/tool.types.js'
 
 export type AgentStatus = 'IDLE' | 'RUNNING' | 'WAITING_TOOL' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
-export type AgentFailure = ToolErrorCode | 'INVALID_TOOL_CALL' | 'STEP_LIMIT_EXCEEDED'
-  | 'MODEL_REQUEST_FAILED' | 'MODEL_TIMEOUT' | 'CANCELLED' | 'AGENT_EXECUTION_FAILED'
+export type AgentFailure = ToolErrorCode | 'INVALID_TOOL_CALL' | 'MAX_STEPS_EXCEEDED'
+  | 'AGENT_RUN_TIMEOUT' | 'LLM_REQUEST_FAILED' | 'LLM_TIMEOUT' | 'AGENT_CANCELLED'
+  | 'BUDGET_EXCEEDED' | 'LOOP_DETECTED' | 'AGENT_EXECUTION_FAILED'
 
 export class AgentError extends Error {
-  constructor(readonly code: AgentFailure) { super(code) }
+  constructor(readonly code: AgentFailure, readonly retryable = false, readonly retryAfterMs?: number) { super(code) }
 }
 
 export interface AgentState extends Pick<AgentContext, 'runId' | 'userId' | 'conversationId'> {
@@ -18,6 +19,7 @@ export interface AgentState extends Pick<AgentContext, 'runId' | 'userId' | 'con
     | { callId: string; toolName: string; error: AgentFailure; result?: never }
   )[]
   usage: Usage | null
+  budget?: { tokens: Usage; source: 'actual' | 'estimated' | 'mixed'; costUsd: number | null }
   messages: AgentMessage[]
   startedAt: Date | null
   completedAt: Date | null

@@ -1,3 +1,6 @@
+import { retryAfterMs } from '../agent/runtime/governance/retry-policy.js'
+import { deadline } from '../agent/runtime/governance/timeout-manager.js'
+import { estimateUsage } from '../agent/runtime/governance/budget-manager.js'
 import type { AgentMessage } from '../agent/runtime/agent-context.js'
 import type { ModelToolDefinition } from '../agent/tools/tool.types.js'
 import { toOpenAIMessages, toOpenAITool } from './openai-tools.js'
@@ -15,7 +18,7 @@ const tokens = (usage?: Usage | null) => usage ? {
 
 export type ModelFailure = 'CLIENT_DISCONNECTED' | 'MODEL_TIMEOUT' | 'MODEL_REQUEST_FAILED' | 'INVALID_TOOL_CALL'
 export class ModelError extends Error {
-  constructor(readonly code: ModelFailure) { super(code) }
+  constructor(readonly code: ModelFailure, readonly retryable = false, readonly afterMs?: number) { super(code) }
 }
 
 type Provider = NonNullable<ReturnType<typeof createModelClient>>
@@ -27,8 +30,8 @@ export async function complete(provider: Provider, messages: Prompt, signal: Abo
   return answer
 }
 
-export function decide(provider: Provider, messages: AgentMessage[], signal: AbortSignal, tools: readonly ModelToolDefinition[]) {
-  return requestCompletion(provider, toOpenAIMessages(messages), signal, undefined, tools)
+export function decide(provider: Provider, messages: AgentMessage[], signal: AbortSignal, tools: readonly ModelToolDefinition[], limit?: number) {
+  return requestCompletion(provider, toOpenAIMessages(messages), signal, undefined, tools, limit)
 }
 
 async function requestCompletion(
@@ -37,11 +40,13 @@ async function requestCompletion(
   disconnected: AbortSignal,
   onDelta?: Delta,
   tools?: readonly ModelToolDefinition[],
+  limit?: number,
 ) {
   const { client, model } = provider
   const start = performance.now()
-  const deadline = AbortSignal.timeout(config.MODEL_TIMEOUT_MS)
-  const signal = AbortSignal.any([disconnected, deadline])
+  // Agent attempts already carry a deadline. Plain chat and SSE own theirs here.
+  const timer = tools ? undefined : deadline(disconnected, config.MODEL_TIMEOUT_MS, new ModelError('MODEL_TIMEOUT'))
+  const signal = timer?.signal ?? disconnected
   let content = ''
   let usage: ReturnType<typeof tokens> = null
   let finished = false
@@ -50,10 +55,15 @@ async function requestCompletion(
     if (!onDelta) {
       const result = await client.chat.completions.create({
         model, messages, stream: false,
+        ...(limit && { max_completion_tokens: limit }),
         ...(tools?.length ? { tools: tools.map(def => toOpenAITool(def)) } : {}),
       }, { signal })
       signal.throwIfAborted()
       const choice = result.choices[0]
+      if (limit && choice?.finish_reason === 'length') {
+        return { content: choice.message.content ?? '', usage: tokens(result.usage), truncated: true,
+          model: result.model || model, durationMs: Math.round(performance.now() - start) }
+      }
       const calls = choice?.message?.tool_calls
       if (choice?.finish_reason === 'tool_calls' || (calls && (!Array.isArray(calls) || calls.length))) {
         if (!tools || choice?.finish_reason !== 'tool_calls' || !Array.isArray(calls) || !calls.length) {
@@ -91,13 +101,23 @@ async function requestCompletion(
     }
     signal.throwIfAborted()
     if (!finished || !content.trim()) throw new Error('Incomplete response')
-    return { content, model: actualModel, usage, durationMs: Math.round(performance.now() - start) }
+    return { content, model: actualModel, usage,
+      ...(!usage && onDelta ? { estimatedUsage: estimateUsage(messages, content) } : {}),
+      durationMs: Math.round(performance.now() - start) }
   } catch (error) {
     if (error instanceof ModelError) throw error
     if (disconnected.aborted) throw new ModelError('CLIENT_DISCONNECTED')
-    if (deadline.aborted || error instanceof OpenAI.APIConnectionTimeoutError) {
+    if (timer?.signal.aborted || error instanceof OpenAI.APIConnectionTimeoutError) {
       throw new ModelError('MODEL_TIMEOUT')
     }
+    if (error instanceof OpenAI.APIConnectionError) throw new ModelError('MODEL_REQUEST_FAILED', true)
+    if (error instanceof OpenAI.APIError) {
+      const transient = [408, 429, 500, 502, 503, 504].includes(error.status ?? 0)
+        && !['insufficient_quota', 'billing_hard_limit_reached'].includes(error.code ?? '')
+      throw new ModelError('MODEL_REQUEST_FAILED', transient, retryAfterMs(error.headers?.get('retry-after')))
+    }
     throw new ModelError('MODEL_REQUEST_FAILED')
+  } finally {
+    timer?.close()
   }
 }

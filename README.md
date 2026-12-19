@@ -119,10 +119,10 @@ POST /api/agent/test 沿用 /api/chat 的 Bearer 凭证和请求体。示例输�
 可选 conversationId 必须属于当前用户。是否使用工具由模型决定。当前测试接口只公开
 add_numbers 和 multiply_numbers，参数均为数字 a、b，返回给模型的成功结果仅允许有限数字。
 
-AGENT_MAX_STEPS 默认 8，范围 1 到 100，计入最终回答。单步最多发起一次模型请求，
-同一响应的多个工具顺序处理。最后一步如果仍请求工具，不再执行该批次，返回 STEP_LIMIT_EXCEEDED。
+AGENT_MAX_STEPS 默认 8，范围 1 到 100，计入最终回答。单步可以包含重试，
+同一响应的多个工具按 6.6 的策略调度。最后一步如果仍请求工具，不再执行该批次，返回 MAX_STEPS_EXCEEDED。
 工具调用的 ID 在本次运行内必须唯一。缺少工具或参数不合法时，模型可在剩余预算内调整；
-权限、执行失败、超时、协议错误和取消会停止运行。没有自动重试工具。
+权限拒绝、协议错误和任务取消会停止运行。没有自动重试工具。
 
 成功响应包含 currentStep、modelCalls、toolCallCount、usage 和 durationMs。
 toolCallCount 统计交给执行器的次数，包含参数校验失败，排除未派发的调用。
@@ -131,3 +131,46 @@ toolCallCount 统计交给执行器的次数，包含参数校验失败，排除
 
 npm run test:loop 可离线运行。npm run test:chat 使用配置的 PostgreSQL 和本机模拟模型，
 覆盖 SDK 请求中的 assistant.tool_calls 与 tool_call_id 配对，不需要外部模型凭证。
+
+## 6.6 有界并发与部分失败
+
+AGENT_MAX_CONCURRENCY 默认 4（1～32），作用于单次 AgentRun 的当前批次。
+AGENT_RUN_TIMEOUT_MS 默认 120000（1～3600000 毫秒），从 Runtime.run 开始计算，
+覆盖模型请求、排队与全部工具轮次。模型单次超时和工具 metadata.timeoutMs 仍独立生效。
+工具超时从派发开始计算。调用方取消为 CANCELLED，整体超时为 FAILED / AGENT_RUN_TIMEOUT。
+
+只有连续的 executionType=READ、parallelSafe=true 且没有 dependsOn 的调用可以并发。
+写操作、未知策略与有依赖的调用串行执行，前后均等待。dependsOn 是服务端声明的同批工具名列表，
+要求各前置工具在本批中出现，且同名调用全部在此前成功。缺失、顺序不符或失败时返回 DEPENDENCY_FAILED，
+不派发该调用。如果参数依赖其他工具的结果，应让模型在下一轮拿到结果再发起调用。
+
+普通读取失败或超时会与成功结果一起按原始顺序送回模型。写入或未知类型工具执行失败、超时、
+权限拒绝、公开结果筛选失败会停止本批并中止运行。未派发的剩余调用标记 NOT_EXECUTED。
+取消不能撤销已提交的副作用。工具需要响应 signal。并发上限约束执行器在途调用，不保证外部服务已停止。
+跨请求写入仍须通过业务权限、幂等键及数据库事务保护。
+
+运行 npm run test:scheduler 验证并发、依赖、失败和超时，无需模型凭证或数据库。
+
+## 6.7 Agent 执行治理
+
+从 src/modules/agent/runtime/agent-loop.ts 开始读。每轮决策开始前检查剩余额度，
+请求成功后累计 usage，派发前检查工具批次，执行时检查重复与连续失败。
+所有限制按单次运行计算，配置名和默认值见 .env.example。
+
+- 默认最多 8 步、16 次模型请求、32 次工具调用。一次重试占用一次请求，整批工具超出余量时不派发。
+- SDK 重试关闭。Agent 对网络连接失败、408、临时 429、500/502/503/504 最多重试两次。
+  退避窗口从 250ms 开始翻倍，随机等待不超过 5s。Retry-After 超过上限时停止。
+  参数、鉴权、额度耗尽、单次超时和业务错误不自动重试。普通聊天和 SSE 不重放请求。
+- 单次模型默认 60s，单工具默认 10s，整体默认 120s。HTTP 客户端可通过取消 fetch 停止请求，
+  进程内可调用 runtime.cancel()。取消时状态为 CANCELLED，内部错误为 AGENT_CANCELLED，
+  HTTP 断开沿用 CLIENT_DISCONNECTED。运行总超时为 FAILED / AGENT_RUN_TIMEOUT。
+- 读工具连续返回相同结果且名称与参数不变时，默认第 4 次派发前停止。连续 5 次失败也会停止。
+  比较时忽略 JSON 对象键顺序。写工具不会自动重试，成功后同名同参写入也会被拦截。
+  writeStatus 为 NOT_STARTED、SUCCEEDED 或 UNKNOWN。未确认的写入需向业务系统核实。
+- 预算按每次成功响应的完整上下文和生成内容累计。budget.source 为 actual、estimated 或 mixed。
+  请求前按 JSON UTF-8 字节数除以 3 向上取整估算，按剩余额度设置 max_completion_tokens。
+  响应后优先使用供应商 usage，缺失时使用估算。普通 SSE 缺失用量时额外返回 estimatedUsage。
+  失败请求计入调用次数，无法获知的账单、缓存和分层定价不包括在内。
+- 如需成本上限，按实际模型填写 AGENT_INPUT_USD_PER_MILLION 和 AGENT_OUTPUT_USD_PER_MILLION，
+  再设置 AGENT_MAX_COST_USD。未提供单价时 costUsd 为 null。成本仅作运行控制，实际结算以供应商为准。
+- npm run test:governance 运行离线治理测试。npm run test:chat 覆盖本地 SDK、HTTP 和 PostgreSQL 联调。

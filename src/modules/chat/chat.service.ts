@@ -49,7 +49,7 @@ export function chatService(
       await events?.start(run.conversationId)
       signal.throwIfAborted()
       const messages = prompt(history, input.message)
-      const invoke: AgentModel<Answer> = (items, abort, tools) => decide(provider, items, abort, tools)
+      const invoke: AgentModel<Answer> = (items, abort, tools, limit) => decide(provider, items, abort, tools, limit)
       const answer = execute
         ? await execute(run, messages, signal, invoke)
         : await complete(provider, messages, signal, events?.delta)

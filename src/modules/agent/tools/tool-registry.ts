@@ -7,6 +7,9 @@ const metadataSchema = z.strictObject({
   permissions: z.array(text).readonly().optional(),
   category: text.optional(),
   version: text.optional(),
+  parallelSafe: z.boolean().optional(),
+  executionType: z.enum(['READ', 'WRITE']).optional(),
+  dependsOn: z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)).readonly().optional(),
   timeoutMs: z.int().min(1).max(2_147_483_647).optional(),
 }).readonly()
 

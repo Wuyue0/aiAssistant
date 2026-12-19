@@ -6,6 +6,10 @@ export interface ToolMetadata {
   readonly category?: string
   readonly version?: string
   readonly timeoutMs?: number
+  readonly parallelSafe?: boolean
+  readonly executionType?: 'READ' | 'WRITE'
+  /** All invocations of these tool names must precede this call and succeed in this batch. */
+  readonly dependsOn?: readonly string[]
 }
 
 export interface ToolDefinition<S extends z.ZodObject = z.ZodObject, Result = unknown> {
@@ -44,6 +48,7 @@ export interface ToolExecutionError {
 export type ToolExecutionResult = {
   executionId: string
   toolName: string
+  writeStatus?: 'NOT_STARTED' | 'SUCCEEDED' | 'UNKNOWN'
   duration: number // elapsed milliseconds, including validation and authorization
 } & (
   | { success: true; data: unknown; error: null }
