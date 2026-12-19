@@ -111,3 +111,23 @@ start 返回会话 ID，delta 携带增量 content，done 返回 conversationId�
 
 npm run test:chat 使用真实 HTTP、官方 SDK、本机模拟模型和当前 DATABASE_URL，测试后删除本次记录。
 建议使用独立测试库。测试不依赖外部密钥和模型额度。
+
+## 6.5 单次任务内的多轮决策
+
+POST /api/agent/test 沿用 /api/chat 的 Bearer 凭证和请求体。示例输入为
+`{"message":"请调用工具计算 (3 + 4) × 5。先求和，再用求和结果做乘法。"}`。
+可选 conversationId 必须属于当前用户。是否使用工具由模型决定。当前测试接口只公开
+add_numbers 和 multiply_numbers，参数均为数字 a、b，返回给模型的成功结果仅允许有限数字。
+
+AGENT_MAX_STEPS 默认 8，范围 1 到 100，计入最终回答。单步最多发起一次模型请求，
+同一响应的多个工具顺序处理。最后一步如果仍请求工具，不再执行该批次，返回 STEP_LIMIT_EXCEEDED。
+工具调用的 ID 在本次运行内必须唯一。缺少工具或参数不合法时，模型可在剩余预算内调整；
+权限、执行失败、超时、协议错误和取消会停止运行。没有自动重试工具。
+
+成功响应包含 currentStep、modelCalls、toolCallCount、usage 和 durationMs。
+toolCallCount 统计交给执行器的次数，包含参数校验失败，排除未派发的调用。
+任一模型轮次缺失 usage 时汇总为 null。中间消息和工具结果仅保存在本次运行的内存中，
+数据库保存最终回复和执行摘要。普通聊天和 SSE 保留原有路径，不使用工具循环。
+
+npm run test:loop 可离线运行。npm run test:chat 使用配置的 PostgreSQL 和本机模拟模型，
+覆盖 SDK 请求中的 assistant.tool_calls 与 tool_call_id 配对，不需要外部模型凭证。

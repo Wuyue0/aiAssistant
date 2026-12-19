@@ -10,7 +10,7 @@ test('IDLE snapshot is isolated from caller changes', () => {
   const snapshot = runtime.state
   assert.deepEqual(snapshot, {
     runId: 'r1', userId: 'u1', conversationId: 'c1',
-    status: 'IDLE', currentStep: 0, messages, startedAt: null, completedAt: null, error: null,
+    status: 'IDLE', currentStep: 0, modelCalls: 0, toolCalls: [], usage: null, messages, startedAt: null, completedAt: null, error: null,
   })
   snapshot.messages[0].content = 'changed'
   assert.equal(runtime.state.messages[0].content, 'hello')

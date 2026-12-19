@@ -1,8 +1,9 @@
+import type { AgentModel } from '../agent/runtime/agent-context.js'
 import { z } from 'zod'
-import { complete, ModelError, type Prompt } from '../llm/llm.service.js'
+import { complete, decide, ModelError, type Prompt } from '../llm/llm.service.js'
 import type { createModelClient } from '../llm/llm.client.js'
 import type { chatRepository } from './chat.repository.js'
-import { ChatError, type ChatEvents, type ChatInput, type Identity } from './chat.types.js'
+import { ChatError, type Answer, type ChatEvents, type ChatInput, type Identity } from './chat.types.js'
 
 const turn = z.object({
   input: z.object({ message: z.string() }),
@@ -32,7 +33,7 @@ type ExecuteTurn = (
   run: Awaited<ReturnType<Begin>>['run'],
   messages: Prompt,
   signal: AbortSignal,
-  invoke: (messages: Prompt, signal: AbortSignal) => ReturnType<typeof complete>,
+  invoke: AgentModel<Answer>,
 ) => ReturnType<typeof complete>
 
 export function chatService(
@@ -48,15 +49,16 @@ export function chatService(
       await events?.start(run.conversationId)
       signal.throwIfAborted()
       const messages = prompt(history, input.message)
-      const invoke = (items: Prompt, abort: AbortSignal) => complete(provider, items, abort, events?.delta)
+      const invoke: AgentModel<Answer> = (items, abort, tools) => decide(provider, items, abort, tools)
       const answer = execute
         ? await execute(run, messages, signal, invoke)
-        : await invoke(messages, signal)
+        : await complete(provider, messages, signal, events?.delta)
       signal.throwIfAborted()
       await repo.finish(run, answer)
       return { conversationId: run.conversationId, runId: run.id, ...answer }
     } catch (error) {
-      const failure = error instanceof ModelError ? new ChatError(error.code)
+      const failure = error instanceof ChatError ? error
+        : error instanceof ModelError ? new ChatError(error.code)
         : signal.aborted ? new ChatError('CLIENT_DISCONNECTED') : new ChatError('DATABASE_ERROR')
       await repo.fail(run, failure.code, Math.round(performance.now() - start))
       throw failure

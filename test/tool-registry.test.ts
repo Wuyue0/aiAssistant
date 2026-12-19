@@ -110,8 +110,8 @@ test('registration protects definition, metadata and root schema from mutation',
 test('model gets only data and the input schema, with no execute or metadata', () => {
   const registry = new ToolRegistry()
   registry.register({
-    ...fixture(), parameters: z.object({ text: z.string().transform(s => s.length) }),
-    execute: async ({ text }) => text.toFixed(),
+    ...fixture(), parameters: z.object({ text: z.string().min(1) }),
+    execute: async ({ text }) => text.toUpperCase(),
   })
   const [definition] = registry.getDefinitions()
   assert.deepEqual(Object.keys(definition).sort(), ['description', 'name', 'parameters'])

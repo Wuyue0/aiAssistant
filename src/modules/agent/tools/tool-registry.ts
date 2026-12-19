@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { toModelDefinition } from './tool.schema.js'
 import type { ModelToolDefinition, ToolDefinition } from './tool.types.js'
 
 const text = z.string().trim().min(1)
@@ -6,6 +7,7 @@ const metadataSchema = z.strictObject({
   permissions: z.array(text).readonly().optional(),
   category: text.optional(),
   version: text.optional(),
+  timeoutMs: z.int().min(1).max(2_147_483_647).optional(),
 }).readonly()
 
 type RegisteredTool = Readonly<ToolDefinition>
@@ -14,6 +16,8 @@ function snapshot(schema: z.ZodObject) {
   // Zod lazily installs methods on schema instances. Protect the shape instead.
   const copy = schema.clone({ ...schema.def, shape: { ...schema.shape } })
   Object.freeze(copy.shape)
+  const meta = schema.meta()
+  if (meta) z.globalRegistry.add(copy, meta)
   return copy
 }
 
@@ -51,10 +55,7 @@ export class ToolRegistry {
   }
 
   getDefinitions(): readonly ModelToolDefinition[] {
-    return this.getAll().map(({ name, description, parameters }) => ({
-      name, description,
-      parameters: z.toJSONSchema(parameters, { io: 'input', target: 'draft-7' }),
-    }))
+    return this.getAll().map(toModelDefinition)
   }
 
   // Remove only the lookup entry. Existing runs retain their original definition.

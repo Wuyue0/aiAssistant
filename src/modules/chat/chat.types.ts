@@ -11,6 +11,13 @@ export type ChatEvents = {
 }
 
 const errors = {
+  AGENT_EXECUTION_FAILED: [500, '任务执行失败'],
+  STEP_LIMIT_EXCEEDED: [422, '模型决策步数达到上限'],
+  INVALID_TOOL_CALL: [502, '工具调用格式或关联无效'],
+  TOOL_NOT_FOUND: [422, '工具不存在'],
+  TOOL_TIMEOUT: [504, '工具执行超时'],
+  TOOL_EXECUTION_FAILED: [502, '工具执行失败'],
+  TOOL_CANCELLED: [409, '工具调用已取消'],
   MODEL_REQUEST_FAILED: [502, '模型调用失败'],
   MODEL_NOT_CONFIGURED: [503, '模型尚未配置'],
   MODEL_TIMEOUT: [504, '模型请求超时'],

@@ -1,32 +1,35 @@
-import type { Prompt } from '../../llm/llm.service.js'
-import type { AgentContext } from './agent-context.js'
+import type { AgentContext, AgentMessage, Usage } from './agent-context.js'
+import type { ToolErrorCode, ToolExecutionResult } from '../tools/tool.types.js'
 
-export type AgentStatus =
-  | 'IDLE'
-  | 'RUNNING'
-  | 'WAITING_TOOL'
-  | 'COMPLETED'
-  | 'FAILED'
-  | 'CANCELLED'
+export type AgentStatus = 'IDLE' | 'RUNNING' | 'WAITING_TOOL' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
+export type AgentFailure = ToolErrorCode | 'INVALID_TOOL_CALL' | 'STEP_LIMIT_EXCEEDED'
+  | 'MODEL_REQUEST_FAILED' | 'MODEL_TIMEOUT' | 'CANCELLED' | 'AGENT_EXECUTION_FAILED'
+
+export class AgentError extends Error {
+  constructor(readonly code: AgentFailure) { super(code) }
+}
 
 export interface AgentState extends Pick<AgentContext, 'runId' | 'userId' | 'conversationId'> {
   status: AgentStatus
   currentStep: number
-  messages: Prompt
+  modelCalls: number
+  toolCalls: (
+    | { callId: string; result: ToolExecutionResult }
+    | { callId: string; toolName: string; error: AgentFailure; result?: never }
+  )[]
+  usage: Usage | null
+  messages: AgentMessage[]
   startedAt: Date | null
   completedAt: Date | null
-  error: 'MODEL_REQUEST_FAILED' | 'CANCELLED' | null
+  error: AgentFailure | null
 }
 
-export function initialState(context: AgentContext, messages: Prompt): AgentState {
+export function initialState(context: AgentContext, messages: AgentMessage[]): AgentState {
   const { runId, userId, conversationId } = context
   return {
     runId, userId, conversationId,
-    status: 'IDLE',
-    currentStep: 0,
+    status: 'IDLE', currentStep: 0, modelCalls: 0, toolCalls: [], usage: null,
     messages: structuredClone(messages),
-    startedAt: null,
-    completedAt: null,
-    error: null,
+    startedAt: null, completedAt: null, error: null,
   }
 }

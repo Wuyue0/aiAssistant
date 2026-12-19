@@ -1,12 +1,25 @@
-import type { Prompt } from '../../llm/llm.service.js'
+import type { ModelToolDefinition } from '../tools/tool.types.js'
 
-// One execution, one immutable identity. The caller owns cancellation.
 export interface AgentContext {
   readonly runId: string
   readonly userId: string
   readonly conversationId: string
+  readonly permissions?: readonly string[]
   readonly signal: AbortSignal
 }
 
-export type AgentModel<T extends { content: string }> =
-  (messages: Prompt, signal: AbortSignal) => Promise<T>
+export type Call = { id: string; name: string; arguments: string }
+export type Usage = { promptTokens: number; completionTokens: number; totalTokens: number }
+export type AgentMessage =
+  | { role: 'system' | 'user' | 'assistant'; content: string }
+  | { role: 'assistant'; content: string | null; calls: Call[] }
+  | { role: 'tool'; callId: string; content: string }
+
+export type FinalAnswer = { content: string; usage?: Usage | null }
+export type ToolDecision = { calls: Call[]; content: string | null; usage?: Usage | null }
+
+export type AgentModel<T extends FinalAnswer> = (
+  messages: AgentMessage[],
+  signal: AbortSignal,
+  tools: readonly ModelToolDefinition[],
+) => Promise<T | ToolDecision>

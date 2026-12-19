@@ -13,6 +13,7 @@ const schema = z.object({
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   REDIS_URL: optional(z.url({ protocol: /^rediss?$/ })),
   OPENAI_STREAM_USAGE: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(100).default(8),
   MODEL_TIMEOUT_MS: z.coerce.number().int().min(100).max(600000).default(60000),
   OPENAI_API_KEY: optional(z.string().trim().min(1)),
   OPENAI_BASE_URL: optional(z.url({ protocol: /^https?$/ }).refine(value => {

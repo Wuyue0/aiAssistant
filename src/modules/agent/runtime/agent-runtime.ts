@@ -1,6 +1,6 @@
-import type { Prompt } from '../../llm/llm.service.js'
-import type { AgentContext, AgentModel } from './agent-context.js'
-import { initialState, type AgentState } from './agent-state.js'
+import type { AgentContext, AgentMessage, AgentModel, FinalAnswer } from './agent-context.js'
+import { AgentError, initialState, type AgentState } from './agent-state.js'
+import { AgentLoop, type LoopOptions } from './agent-loop.js'
 
 export interface AgentRun<T> {
   readonly state: Readonly<AgentState>
@@ -8,13 +8,18 @@ export interface AgentRun<T> {
 }
 
 // Single use. The service owns persistence and the caller owns the AbortController.
-export class AgentRuntime<T extends { content: string }> implements AgentRun<T> {
+export class AgentRuntime<T extends FinalAnswer> implements AgentRun<T> {
   private readonly current: AgentState
-  private readonly signal: AbortSignal
+  private readonly loop: AgentLoop<T>
 
-  constructor(context: AgentContext, messages: Prompt, private readonly model: AgentModel<T>) {
-    this.signal = context.signal
+  constructor(
+    private readonly context: AgentContext,
+    messages: AgentMessage[],
+    model: AgentModel<T>,
+    options?: LoopOptions,
+  ) {
     this.current = initialState(context, messages)
+    this.loop = new AgentLoop(model, options)
   }
 
   get state(): Readonly<AgentState> {
@@ -24,21 +29,17 @@ export class AgentRuntime<T extends { content: string }> implements AgentRun<T> 
   async run(): Promise<T> {
     const state = this.current
     if (state.status !== 'IDLE') throw new Error('AgentRun has already started')
-
     state.startedAt = new Date()
     state.status = 'RUNNING'
     try {
-      this.signal.throwIfAborted()
-      state.currentStep = 1
-      // 真正得调用模型是这行代码 是对llm service 传递进来的
-      const answer = await this.model(structuredClone(state.messages), this.signal)
-      this.signal.throwIfAborted()
-      state.messages.push({ role: 'assistant', content: answer.content })
+      const answer = await this.loop.run(this.context, state)
+      this.context.signal.throwIfAborted()
       state.status = 'COMPLETED'
       return answer
     } catch (error) {
-      state.status = this.signal.aborted ? 'CANCELLED' : 'FAILED'
-      state.error = this.signal.aborted ? 'CANCELLED' : 'MODEL_REQUEST_FAILED'
+      state.status = this.context.signal.aborted ? 'CANCELLED' : 'FAILED'
+      state.error = this.context.signal.aborted ? 'CANCELLED'
+        : error instanceof AgentError ? error.code : state.error ?? 'AGENT_EXECUTION_FAILED'
       throw error
     } finally {
       state.completedAt = new Date()

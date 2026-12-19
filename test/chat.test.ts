@@ -16,12 +16,41 @@ test('chat over HTTP with PostgreSQL and a local OpenAI-compatible endpoint', as
     }
     let raw = ''
     for await (const chunk of req) raw += chunk
-    const { messages, stream } = JSON.parse(raw)
+    const { messages, stream, tools } = JSON.parse(raw)
     prompts.push(messages)
     const text = messages.at(-1).content
     const usage = { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 }
     const model = 'local-test'
     res.on('close', () => closed.add(text))
+    if (text === 'tool-protocol') {
+      const names = tools?.map((tool: { function: { name: string } }) => tool.function.name)
+      if (names?.join(',') !== 'add_numbers,multiply_numbers') return res.writeHead(400).end()
+      const tool_calls = names.map((name: string, i: number) => ({
+        type: 'function', id: 'id-' + i, function: { name, arguments: '{"a":3,"b":4}' },
+      }))
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ model, usage, choices: [{
+        message: { role: 'assistant', content: null, tool_calls }, finish_reason: 'tool_calls',
+      }] }))
+      return
+    }
+    if (messages.at(-1).role === 'tool') {
+      const [assistant, first, second] = messages.slice(-3)
+      const valid = assistant.role === 'assistant' && assistant.content === null
+        && assistant.tool_calls?.length === 2
+        && assistant.tool_calls.every((c: {id: string; type: string; function: {arguments: string}}, i: number) =>
+          c.id === 'id-' + i && c.type === 'function' && c.function.arguments === '{"a":3,"b":4}')
+        && first.role === 'tool' && first.tool_call_id === 'id-0' && JSON.parse(first.content).data === 7
+        && second.tool_call_id === 'id-1' && JSON.parse(second.content).data === 12
+      if (!valid) return res.writeHead(400).end()
+    }
+    if (text === 'invalid-tool') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ model, usage, choices: [{ finish_reason: 'tool_calls',
+        message: { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'bad' } }] },
+      }] }))
+      return
+    }
     if (text === 'timeout') return
     if (text === 'fail') {
       res.writeHead(500).end(JSON.stringify({ error: { message: key } }))
@@ -182,7 +211,7 @@ test('chat over HTTP with PostgreSQL and a local OpenAI-compatible endpoint', as
     assert.deepEqual(prompts.at(-1)!.slice(1).map(m => m.content), ['first', '你好', 'second', '你好', 'save'])
   })
 
-  await t.test('agent test route authenticates and persists a single execution', async () => {
+  await t.test('agent route enforces ownership, SDK tool protocol, usage and persistence', async () => {
     const run = (token: string, message: string) => fetch(base + '/api/agent/test', {
       method: 'POST',
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
@@ -201,6 +230,20 @@ test('chat over HTTP with PostgreSQL and a local OpenAI-compatible endpoint', as
     const saved = await db.agentRun.findUniqueOrThrow({ where: { id: result.runId, ...scope } })
     assert.equal(saved.status, 'SUCCEEDED')
     assert.ok(saved.completedAt)
+    const multi = await run(a, 'tool-protocol')
+    assert.equal(multi.status, 200)
+    const report = await multi.json()
+    assert.equal(report.currentStep, 2)
+    assert.equal(report.modelCalls, 2)
+    assert.equal(report.toolCallCount, 2)
+    assert.equal(report.usage.totalTokens, 30)
+    assert.equal(report.toolCalls, undefined)
+    const stored = await db.agentRun.findUniqueOrThrow({ where: { id: report.runId, ...scope } })
+    assert.equal(stored.status, 'SUCCEEDED')
+    assert.equal((stored.output as { toolCallCount: number }).toolCallCount, 2)
+    const invalid = await run(a, 'invalid-tool')
+    assert.equal(invalid.status, 502)
+    assert.equal((await invalid.json()).code, 'INVALID_TOOL_CALL')
     assert.equal((await run(a, 'fail')).status, 502)
     assert.equal(await db.agentRun.count({
       where: { ...scope, status: 'FAILED', input: { path: ['message'], equals: 'fail' } },
