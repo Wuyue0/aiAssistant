@@ -1,3 +1,5 @@
+import { agentRoutes } from './modules/agent/agent.route.js'
+import { createModelClient } from './modules/llm/llm.client.js'
 import { chatRoutes } from './modules/chat/chat.route.js'
 import Fastify from 'fastify'
 import { config } from './config/index.js'
@@ -13,6 +15,8 @@ export function buildApp() {
   registerErrorHandlers(app)
   app.register(systemRoutes, { checkDatabase: () => databaseReady(db) })
   app.register(userRoutes, { db })
-  app.register(chatRoutes, { db })
+  const provider = createModelClient()
+  app.register(chatRoutes, { db, provider })
+  app.register(agentRoutes, { db, provider })
   return app
 }

@@ -181,4 +181,29 @@ test('chat over HTTP with PostgreSQL and a local OpenAI-compatible endpoint', as
     assert.equal(await db.message.count({ where: { conversationId, role: 'ASSISTANT' } }), 2)
     assert.deepEqual(prompts.at(-1)!.slice(1).map(m => m.content), ['first', '你好', 'second', '你好', 'save'])
   })
+
+  await t.test('agent test route authenticates and persists a single execution', async () => {
+    const run = (token: string, message: string) => fetch(base + '/api/agent/test', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ conversationId, message }),
+    })
+    assert.equal((await run(b, 'forbidden')).status, 404)
+    const before = prompts.length
+    const response = await run(a, 'agent')
+    assert.equal(response.status, 200)
+    const result = await response.json()
+    assert.equal(prompts.length, before + 1)
+    assert.equal(result.status, 'COMPLETED')
+    assert.equal(result.currentStep, 1)
+    assert.equal(result.content, '你好')
+    assert.equal(result.conversationId, conversationId)
+    const saved = await db.agentRun.findUniqueOrThrow({ where: { id: result.runId, ...scope } })
+    assert.equal(saved.status, 'SUCCEEDED')
+    assert.ok(saved.completedAt)
+    assert.equal((await run(a, 'fail')).status, 502)
+    assert.equal(await db.agentRun.count({
+      where: { ...scope, status: 'FAILED', input: { path: ['message'], equals: 'fail' } },
+    }), 2)
+  })
 })

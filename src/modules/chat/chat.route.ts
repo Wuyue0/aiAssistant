@@ -2,15 +2,15 @@ import type { FastifyPluginAsync } from 'fastify'
 import type { Database } from '../../database/prisma.js'
 import { userRepository } from '../user/user.repository.js'
 import { userService } from '../user/user.service.js'
-import { createModelClient } from '../llm/llm.client.js'
+import type { createModelClient } from '../llm/llm.client.js'
 import { chatController } from './chat.controller.js'
 import { chatRepository } from './chat.repository.js'
 import { chatService } from './chat.service.js'
 import { ChatError } from './chat.types.js'
 
-export const chatRoutes: FastifyPluginAsync<{ db: Database }> = async (app, { db }) => {
+export const chatRoutes: FastifyPluginAsync<{ db: Database; provider: ReturnType<typeof createModelClient> }> = async (app, { db, provider }) => {
   const handler = chatController(
-    chatService(chatRepository(db), createModelClient()),
+    chatService(chatRepository(db), provider),
     userService(userRepository(db)),
   )
   app.setErrorHandler((error, request, reply) => {

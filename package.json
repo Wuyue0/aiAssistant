@@ -13,7 +13,8 @@
     "db:generate": "prisma generate",
     "db:deploy": "prisma migrate deploy",
     "test:db": "tsx --test test/database.test.ts",
-    "test:chat": "tsx --test test/chat.test.ts"
+    "test:chat": "tsx --test test/chat.test.ts",
+    "test:agent": "tsx --test test/agent-runtime.test.ts"
   },
   "engines": {
     "node": ">=24.0.0 <25"

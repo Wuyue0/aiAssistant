@@ -1,0 +1,61 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { AgentRuntime } from '../src/modules/agent/runtime/agent-runtime.js'
+
+const context = { runId: 'r1', userId: 'u1', conversationId: 'c1', signal: new AbortController().signal }
+const messages = [{ role: 'user' as const, content: 'hello' }]
+
+test('IDLE snapshot is isolated from caller changes', () => {
+  const runtime = new AgentRuntime(context, messages, async () => ({ content: 'hi' }))
+  const snapshot = runtime.state
+  assert.deepEqual(snapshot, {
+    runId: 'r1', userId: 'u1', conversationId: 'c1',
+    status: 'IDLE', currentStep: 0, messages, startedAt: null, completedAt: null, error: null,
+  })
+  snapshot.messages[0].content = 'changed'
+  assert.equal(runtime.state.messages[0].content, 'hello')
+})
+
+test('RUNNING -> COMPLETED, one step and no duplicate execution', async () => {
+  const step = Promise.withResolvers<{ content: string }>()
+  const runtime = new AgentRuntime(context, messages, async (prompt, signal) => {
+    assert.equal(signal, context.signal)
+    assert.deepEqual(prompt, messages)
+    return step.promise
+  })
+  const pending = runtime.run()
+  const running = runtime.state
+  assert.equal(running.status, 'RUNNING')
+  assert.equal(running.currentStep, 1)
+  assert.ok(running.startedAt)
+  assert.equal(running.completedAt, null)
+  await assert.rejects(runtime.run(), /already started/)
+  step.resolve({ content: 'hi' })
+  assert.equal((await pending).content, 'hi')
+  assert.equal(running.status, 'RUNNING')
+  assert.equal(runtime.state.status, 'COMPLETED')
+  assert.ok(runtime.state.completedAt)
+  assert.deepEqual(runtime.state.messages, [...messages, { role: 'assistant', content: 'hi' }])
+  await assert.rejects(runtime.run(), /already started/)
+})
+
+test('model failure is rethrown without retaining provider details', async () => {
+  const runtime = new AgentRuntime(context, messages, async () => { throw new Error('private detail') })
+  await assert.rejects(runtime.run(), /private detail/)
+  assert.equal(runtime.state.status, 'FAILED')
+  assert.equal(runtime.state.error, 'MODEL_REQUEST_FAILED')
+  assert.deepEqual(runtime.state.messages, messages)
+  assert.ok(runtime.state.completedAt)
+})
+
+test('abort discards a late model result', async () => {
+  const controller = new AbortController()
+  const runtime = new AgentRuntime({ ...context, signal: controller.signal }, messages, async () => {
+    controller.abort()
+    return { content: 'late' }
+  })
+  await assert.rejects(runtime.run(), { name: 'AbortError' })
+  assert.equal(runtime.state.status, 'CANCELLED')
+  assert.ok(runtime.state.completedAt)
+  assert.deepEqual(runtime.state.messages, messages)
+})

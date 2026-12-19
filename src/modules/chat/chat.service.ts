@@ -27,7 +27,19 @@ function prompt(history: unknown[], message: string): Prompt {
   ]
 }
 
-export function chatService(repo: ReturnType<typeof chatRepository>, provider: ReturnType<typeof createModelClient>) {
+type Begin = ReturnType<typeof chatRepository>['begin']
+type ExecuteTurn = (
+  run: Awaited<ReturnType<Begin>>['run'],
+  messages: Prompt,
+  signal: AbortSignal,
+  invoke: (messages: Prompt, signal: AbortSignal) => ReturnType<typeof complete>,
+) => ReturnType<typeof complete>
+
+export function chatService(
+  repo: ReturnType<typeof chatRepository>,
+  provider: ReturnType<typeof createModelClient>,
+  execute?: ExecuteTurn,
+) {
   return async (identity: Identity, input: ChatInput, signal: AbortSignal, events?: ChatEvents) => {
     if (!provider) throw new ChatError('MODEL_NOT_CONFIGURED')
     const { run, history } = await repo.begin(identity.userId, input, provider.model)
@@ -35,7 +47,11 @@ export function chatService(repo: ReturnType<typeof chatRepository>, provider: R
     try {
       await events?.start(run.conversationId)
       signal.throwIfAborted()
-      const answer = await complete(provider, prompt(history, input.message), signal, events?.delta)
+      const messages = prompt(history, input.message)
+      const invoke = (items: Prompt, abort: AbortSignal) => complete(provider, items, abort, events?.delta)
+      const answer = execute
+        ? await execute(run, messages, signal, invoke)
+        : await invoke(messages, signal)
       signal.throwIfAborted()
       await repo.finish(run, answer)
       return { conversationId: run.conversationId, runId: run.id, ...answer }
