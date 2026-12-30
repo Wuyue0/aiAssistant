@@ -1,3 +1,4 @@
+import { conversationRoutes } from './modules/conversation/conversation.route.js'
 import { agentRoutes } from './modules/agent/agent.route.js'
 import { createModelClient } from './modules/llm/llm.client.js'
 import { chatRoutes } from './modules/chat/chat.route.js'
@@ -15,6 +16,7 @@ export function buildApp() {
   registerErrorHandlers(app)
   app.register(systemRoutes, { checkDatabase: () => databaseReady(db) })
   app.register(userRoutes, { db })
+  app.register(conversationRoutes, { db })
   const provider = createModelClient()
   app.register(chatRoutes, { db, provider })
   app.register(agentRoutes, { db, provider })
